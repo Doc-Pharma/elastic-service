@@ -54,6 +54,29 @@ const buildBulkBody = (products) => {
   ]).flat().join('\n') + '\n';
 };
 
+const MISSING_ID_LIST_LIMIT = 100;
+
+const logMissingProductIds = (previousId, currentId) => {
+  const start = previousId + 1;
+  const end = currentId - 1;
+  if (start > end) {
+    return 0;
+  }
+
+  const count = end - start + 1;
+  if (count > MISSING_ID_LIST_LIMIT) {
+    logger.info(`Missing product ids: ${start}-${end} (${count})`);
+    return count;
+  }
+
+  const ids = [];
+  for (let id = start; id <= end; id += 1) {
+    ids.push(id);
+  }
+  logger.info(`Missing product ids: ${ids.join(', ')}`);
+  return count;
+};
+
 const recordBulkItemErrors = (response) => {
   const body = response?.data || {};
   const items = Array.isArray(body.items) ? body.items : [];
@@ -79,6 +102,7 @@ const syncProducts = async () => {
   let lastId = 0;
   let indexed = 0;
   let itemErrors = 0;
+  let missingIds = 0;
 
   while (true) {
     const products = await productHelper.findAll({
@@ -91,18 +115,27 @@ const syncProducts = async () => {
       break;
     }
 
+    for (const product of products) {
+      const productId = Number(product.id);
+      if (lastId > 0 && productId > lastId + 1) {
+        missingIds += logMissingProductIds(lastId, productId);
+      }
+      lastId = productId;
+    }
+
     const response = await createBulkOrderInElasticsearch(buildBulkBody(products));
     const failed = recordBulkItemErrors(response);
     const succeeded = products.length - failed;
 
     indexed += succeeded;
     itemErrors += failed;
-    lastId = products[products.length - 1].id;
 
     logger.info(`Indexed ${indexed} products (last id ${lastId})`);
   }
 
-  logger.info(`Sync complete. Indexed ${indexed} products. Item errors: ${itemErrors}`);
+  logger.info(
+    `Sync complete. Indexed ${indexed} products. Item errors: ${itemErrors}. Missing product ids: ${missingIds}`
+  );
   return itemErrors;
 };
 
